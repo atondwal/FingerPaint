@@ -2,15 +2,18 @@ package com.example.fingerpaint;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.util.AttributeSet;
+import android.view.Gravity;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
 
 /**
  * Sliding panel that wraps a WorkTreeView. Slides up from the bottom of the screen.
- * Toggle with {@link #toggle()}, or use {@link #show()} / {@link #hide()}.
+ * Has a drag-handle bar at the top that acts as a close button.
  */
 public class WorkTreePanel extends FrameLayout {
 
@@ -18,6 +21,7 @@ public class WorkTreePanel extends FrameLayout {
     private boolean expanded = false;
     private int panelHeight;
     private static final int ANIM_DURATION = 250;
+    private static final int HANDLE_HEIGHT_DP = 28;
 
     public WorkTreePanel(Context context) {
         this(context, null);
@@ -34,23 +38,30 @@ public class WorkTreePanel extends FrameLayout {
 
         setBackgroundColor(0xFFF5F5F5);
         setElevation(12 * density);
-        setClickable(true); // consume touches so they don't pass through
+        setClickable(true);
 
-        // Horizontal scroll wrapper for wide trees
-        HorizontalScrollView scrollView = new HorizontalScrollView(context);
-        scrollView.setHorizontalScrollBarEnabled(true);
-        scrollView.setFillViewport(true);
+        LinearLayout container = new LinearLayout(context);
+        container.setOrientation(LinearLayout.VERTICAL);
 
+        // Handle bar at top — tap to dismiss
+        View handleBar = new HandleBarView(context);
+        int handleHeight = (int) (HANDLE_HEIGHT_DP * density);
+        LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, handleHeight);
+        handleBar.setOnClickListener(v -> hide());
+        container.addView(handleBar, handleParams);
+
+        // Tree view fills the rest
         treeView = new WorkTreeView(context);
-        FrameLayout.LayoutParams treeParams = new FrameLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
-        scrollView.addView(treeView, treeParams);
+        LinearLayout.LayoutParams treeParams = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, 0, 1f);
+        container.addView(treeView, treeParams);
 
-        FrameLayout.LayoutParams scrollParams = new FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams containerParams = new FrameLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
-        addView(scrollView, scrollParams);
+        addView(container, containerParams);
 
-        // Start hidden (translated off-screen)
+        // Start hidden
         setTranslationY(panelHeight);
         setVisibility(View.GONE);
     }
@@ -64,11 +75,7 @@ public class WorkTreePanel extends FrameLayout {
     }
 
     public void toggle() {
-        if (expanded) {
-            hide();
-        } else {
-            show();
-        }
+        if (expanded) hide(); else show();
     }
 
     public void show() {
@@ -105,8 +112,30 @@ public class WorkTreePanel extends FrameLayout {
                 MeasureSpec.makeMeasureSpec(panelHeight, MeasureSpec.EXACTLY));
     }
 
-    /** Update the tree display data. Call this whenever the tree changes. */
     public void updateTree(PaintView.StrokeNode root, PaintView.StrokeNode currentNode) {
         treeView.setTreeData(root, currentNode);
+    }
+
+    /** Small view that draws a drag-handle pill. */
+    private static class HandleBarView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        HandleBarView(Context context) {
+            super(context);
+            paint.setColor(0xFFBBBBBB);
+            paint.setStyle(Paint.Style.FILL);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float density = getResources().getDisplayMetrics().density;
+            float pillW = 40 * density;
+            float pillH = 4 * density;
+            float cx = getWidth() / 2f;
+            float cy = getHeight() / 2f;
+            float r = pillH / 2f;
+            canvas.drawRoundRect(cx - pillW / 2, cy - pillH / 2,
+                    cx + pillW / 2, cy + pillH / 2, r, r, paint);
+        }
     }
 }

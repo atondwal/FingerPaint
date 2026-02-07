@@ -4,7 +4,6 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.RectF;
 import android.util.AttributeSet;
 import android.view.MotionEvent;
 import android.view.View;
@@ -16,28 +15,29 @@ import java.util.Map;
  * Custom View that renders the StrokeNode undo tree as a visual node graph.
  * Layout: top-to-bottom, branching left-to-right. Each node is a colored circle
  * representing the stroke at that point. The current node is highlighted.
- * Supports horizontal scrolling for wide trees and tap-to-navigate.
+ * Supports 2D panning for large trees and tap-to-navigate.
  */
 public class WorkTreeView extends View {
 
     private static final float NODE_RADIUS = 16f; // dp
-    private static final float H_SPACING = 48f;   // dp, horizontal gap between sibling branches
-    private static final float V_SPACING = 56f;   // dp, vertical gap between levels
-    private static final float CLEAR_ICON_SIZE = 8f; // dp, size of X mark for clear nodes
+    private static final float H_SPACING = 48f;   // dp
+    private static final float V_SPACING = 56f;   // dp
+    private static final float CLEAR_ICON_SIZE = 8f; // dp
 
     private PaintView.StrokeNode root;
     private PaintView.StrokeNode currentNode;
     private OnNodeClickListener nodeClickListener;
 
-    // Layout results: maps each node to its center position (in px)
     private final Map<PaintView.StrokeNode, float[]> nodePositions = new HashMap<>();
     private float treeWidth, treeHeight;
 
-    // Scroll offset for wide trees
+    // 2D scroll offset
     private float scrollX = 0f;
-    private float lastTouchX;
+    private float scrollY = 0f;
+    private float downX, downY;       // ACTION_DOWN position (for tap detection)
+    private float lastTouchX, lastTouchY;
+    private static final float TAP_SLOP = 12f; // dp
 
-    // Paints
     private final Paint nodePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint edgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint highlightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -45,7 +45,7 @@ public class WorkTreeView extends View {
     private final Paint rootPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private float density;
-    private float nodeRadiusPx, hSpacingPx, vSpacingPx, clearIconPx;
+    private float nodeRadiusPx, hSpacingPx, vSpacingPx, clearIconPx, tapSlopPx;
 
     public interface OnNodeClickListener {
         void onNodeClick(PaintView.StrokeNode node);
@@ -66,6 +66,7 @@ public class WorkTreeView extends View {
         hSpacingPx = H_SPACING * density;
         vSpacingPx = V_SPACING * density;
         clearIconPx = CLEAR_ICON_SIZE * density;
+        tapSlopPx = TAP_SLOP * density;
 
         edgePaint.setColor(0xFF999999);
         edgePaint.setStrokeWidth(2f * density);
@@ -91,10 +92,10 @@ public class WorkTreeView extends View {
         this.root = root;
         this.currentNode = currentNode;
         layoutTree();
+        scrollToCurrentNode();
         invalidate();
     }
 
-    /** Recompute node positions. */
     private void layoutTree() {
         nodePositions.clear();
         if (root == null) {
@@ -105,12 +106,10 @@ public class WorkTreeView extends View {
         float topPadding = nodeRadiusPx + 8 * density;
         float leftPadding = nodeRadiusPx + 8 * density;
 
-        // Compute subtree widths first, then assign x positions
-        float[] nextX = {leftPadding}; // mutable counter for leaf placement
-        assignPositions(root, 0, nextX, topPadding, leftPadding);
+        float[] nextX = {leftPadding};
+        assignPositions(root, 0, nextX, topPadding);
 
         treeWidth = nextX[0] + nodeRadiusPx;
-        // Find max depth for height
         float maxY = 0;
         for (float[] pos : nodePositions.values()) {
             if (pos[1] > maxY) maxY = pos[1];
@@ -118,52 +117,52 @@ public class WorkTreeView extends View {
         treeHeight = maxY + nodeRadiusPx + 8 * density;
     }
 
-    /**
-     * Recursively assign positions. Leaf nodes take the next available X slot.
-     * Parent nodes are centered above their children.
-     */
     private void assignPositions(PaintView.StrokeNode node, int depth,
-                                  float[] nextX, float topPadding, float leftPadding) {
+                                  float[] nextX, float topPadding) {
         float y = topPadding + depth * vSpacingPx;
 
         if (node.children.isEmpty()) {
-            // Leaf: place at next available X
             float x = nextX[0];
             nodePositions.put(node, new float[]{x, y});
             nextX[0] = x + hSpacingPx;
         } else {
-            // Recurse children first
             float firstChildX = Float.MAX_VALUE;
             float lastChildX = Float.MIN_VALUE;
             for (PaintView.StrokeNode child : node.children) {
-                assignPositions(child, depth + 1, nextX, topPadding, leftPadding);
+                assignPositions(child, depth + 1, nextX, topPadding);
                 float[] childPos = nodePositions.get(child);
                 if (childPos != null) {
                     firstChildX = Math.min(firstChildX, childPos[0]);
                     lastChildX = Math.max(lastChildX, childPos[0]);
                 }
             }
-            // Center parent above children
             float x = (firstChildX + lastChildX) / 2f;
             nodePositions.put(node, new float[]{x, y});
         }
     }
 
-    @Override
-    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        int width = MeasureSpec.getSize(widthMeasureSpec);
-        int height;
-        int heightMode = MeasureSpec.getMode(heightMeasureSpec);
-        int desiredHeight = (int) Math.max(treeHeight, 100 * density);
+    /** Auto-scroll so the current node is visible. */
+    private void scrollToCurrentNode() {
+        if (currentNode == null) return;
+        float[] pos = nodePositions.get(currentNode);
+        if (pos == null) return;
 
-        if (heightMode == MeasureSpec.EXACTLY) {
-            height = MeasureSpec.getSize(heightMeasureSpec);
-        } else if (heightMode == MeasureSpec.AT_MOST) {
-            height = Math.min(desiredHeight, MeasureSpec.getSize(heightMeasureSpec));
-        } else {
-            height = desiredHeight;
-        }
-        setMeasuredDimension(width, height);
+        int w = getWidth();
+        int h = getHeight();
+        if (w == 0 || h == 0) return; // not laid out yet
+
+        float margin = nodeRadiusPx * 3;
+        // Center on current node, clamped to valid range
+        scrollX = pos[0] - w / 2f;
+        scrollY = pos[1] - h / 2f;
+        clampScroll();
+    }
+
+    private void clampScroll() {
+        float maxScrollX = Math.max(0, treeWidth - getWidth());
+        float maxScrollY = Math.max(0, treeHeight - getHeight());
+        scrollX = Math.max(0, Math.min(scrollX, maxScrollX));
+        scrollY = Math.max(0, Math.min(scrollY, maxScrollY));
     }
 
     @Override
@@ -172,12 +171,10 @@ public class WorkTreeView extends View {
         if (root == null || nodePositions.isEmpty()) return;
 
         canvas.save();
-        canvas.translate(-scrollX, 0);
+        canvas.translate(-scrollX, -scrollY);
 
-        // Draw edges first (behind nodes)
         drawEdges(canvas, root);
 
-        // Draw nodes
         for (Map.Entry<PaintView.StrokeNode, float[]> entry : nodePositions.entrySet()) {
             PaintView.StrokeNode node = entry.getKey();
             float[] pos = entry.getValue();
@@ -203,10 +200,8 @@ public class WorkTreeView extends View {
 
     private void drawNode(Canvas canvas, PaintView.StrokeNode node, float cx, float cy) {
         if (node.stroke == null) {
-            // Root node: small gray circle
             canvas.drawCircle(cx, cy, nodeRadiusPx * 0.6f, rootPaint);
         } else if (node.stroke.isClear) {
-            // Clear marker: white circle with X
             nodePaint.setColor(Color.WHITE);
             nodePaint.setStyle(Paint.Style.FILL);
             canvas.drawCircle(cx, cy, nodeRadiusPx, nodePaint);
@@ -214,17 +209,14 @@ public class WorkTreeView extends View {
             nodePaint.setStyle(Paint.Style.STROKE);
             nodePaint.setStrokeWidth(1.5f * density);
             canvas.drawCircle(cx, cy, nodeRadiusPx, nodePaint);
-            // Draw X
             canvas.drawLine(cx - clearIconPx, cy - clearIconPx,
                     cx + clearIconPx, cy + clearIconPx, clearMarkPaint);
             canvas.drawLine(cx - clearIconPx, cy + clearIconPx,
                     cx + clearIconPx, cy - clearIconPx, clearMarkPaint);
         } else {
-            // Stroke node: filled circle with stroke color
             nodePaint.setColor(node.stroke.color);
             nodePaint.setStyle(Paint.Style.FILL);
             canvas.drawCircle(cx, cy, nodeRadiusPx, nodePaint);
-            // Outline for light colors
             if (isLightColor(node.stroke.color)) {
                 nodePaint.setColor(0xFFCCCCCC);
                 nodePaint.setStyle(Paint.Style.STROKE);
@@ -233,7 +225,6 @@ public class WorkTreeView extends View {
             }
         }
 
-        // Highlight ring for current node
         if (node == currentNode) {
             canvas.drawCircle(cx, cy, nodeRadiusPx + 3f * density, highlightPaint);
         }
@@ -249,23 +240,30 @@ public class WorkTreeView extends View {
     public boolean onTouchEvent(MotionEvent event) {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                downX = event.getX();
+                downY = event.getY();
                 lastTouchX = event.getX();
+                lastTouchY = event.getY();
+                // Request parent not to intercept so we can scroll freely
+                getParent().requestDisallowInterceptTouchEvent(true);
                 return true;
 
             case MotionEvent.ACTION_MOVE:
                 float dx = event.getX() - lastTouchX;
+                float dy = event.getY() - lastTouchY;
                 scrollX -= dx;
-                // Clamp
-                float maxScroll = Math.max(0, treeWidth - getWidth());
-                scrollX = Math.max(0, Math.min(scrollX, maxScroll));
+                scrollY -= dy;
+                clampScroll();
                 lastTouchX = event.getX();
+                lastTouchY = event.getY();
                 invalidate();
                 return true;
 
             case MotionEvent.ACTION_UP:
-                float tapDx = Math.abs(event.getX() - lastTouchX);
-                if (tapDx < 8 * density) {
-                    handleTap(event.getX() + scrollX, event.getY());
+                float totalDx = Math.abs(event.getX() - downX);
+                float totalDy = Math.abs(event.getY() - downY);
+                if (totalDx < tapSlopPx && totalDy < tapSlopPx) {
+                    handleTap(event.getX() + scrollX, event.getY() + scrollY);
                 }
                 return true;
         }
@@ -275,7 +273,7 @@ public class WorkTreeView extends View {
     private void handleTap(float x, float y) {
         if (nodeClickListener == null) return;
 
-        float bestDist = nodeRadiusPx * 2f; // tap target radius
+        float bestDist = nodeRadiusPx * 2.5f;
         PaintView.StrokeNode bestNode = null;
 
         for (Map.Entry<PaintView.StrokeNode, float[]> entry : nodePositions.entrySet()) {
