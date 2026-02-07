@@ -260,6 +260,7 @@ public class PaintView extends View {
         currentNode.children.add(child);
         currentNode.lastChildIndex = currentNode.children.size() - 1;
         currentNode = child;
+        notifyTreeChanged();
     }
 
     // --- Undo / Redo / Clear ---
@@ -272,6 +273,7 @@ public class PaintView extends View {
         if (canUndo()) {
             currentNode = currentNode.parent;
             invalidate();
+            notifyTreeChanged();
         }
     }
 
@@ -302,6 +304,7 @@ public class PaintView extends View {
             currentNode.lastChildIndex = branchIndex;
             currentNode = currentNode.children.get(branchIndex);
             invalidate();
+            notifyTreeChanged();
         }
     }
 
@@ -322,6 +325,7 @@ public class PaintView extends View {
         currentNode = child;
         activeStrokes.clear();
         invalidate();
+        notifyTreeChanged();
     }
 
     // --- Rendering ---
@@ -447,6 +451,7 @@ public class PaintView extends View {
             updateMatrix();
             activeStrokes.clear();
             invalidate();
+            notifyTreeChanged();
         } catch (JSONException e) {
             throw new IOException("Failed to parse painting", e);
         }
@@ -510,6 +515,42 @@ public class PaintView extends View {
     public int getCurrentColor() { return currentColor; }
     public void setBrushSize(float size) { this.brushSize = size; }
     public float getBrushSize() { return brushSize; }
+
+    // --- Tree visualization accessors ---
+
+    public StrokeNode getRoot() { return root; }
+    public StrokeNode getCurrentNode() { return currentNode; }
+
+    /** Navigate to an arbitrary node in the tree. */
+    public void navigateTo(StrokeNode node) {
+        if (node == null) return;
+        // Verify the node belongs to this tree by walking up to root
+        StrokeNode check = node;
+        while (check.parent != null) check = check.parent;
+        if (check != root) return;
+
+        currentNode = node;
+        invalidate();
+        notifyTreeChanged();
+    }
+
+    // --- Tree change listener ---
+
+    public interface OnTreeChangeListener {
+        void onTreeChanged();
+    }
+
+    private OnTreeChangeListener treeChangeListener;
+
+    public void setOnTreeChangeListener(OnTreeChangeListener listener) {
+        this.treeChangeListener = listener;
+    }
+
+    private void notifyTreeChanged() {
+        if (treeChangeListener != null) {
+            treeChangeListener.onTreeChanged();
+        }
+    }
 
     // --- Data classes ---
 

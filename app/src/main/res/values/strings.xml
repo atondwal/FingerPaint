@@ -5,4 +5,5 @@
     <string name="clear">Clear</string>
     <string name="save">Save</string>
     <string name="load">Load</string>
+    <string name="tree">Tree</string>
 </resources>

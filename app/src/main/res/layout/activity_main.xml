@@ -1,104 +1,125 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout
+<FrameLayout
     xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:orientation="vertical">
+    android:layout_height="match_parent">
 
-    <com.example.fingerpaint.PaintView
-        android:id="@+id/paintView"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1" />
-
-    <!-- Bottom toolbar -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:background="#F5F5F5"
-        android:elevation="8dp"
-        android:padding="4dp">
+        android:layout_height="match_parent"
+        android:orientation="vertical">
 
-        <!-- Color palette (horizontally scrollable) -->
-        <HorizontalScrollView
+        <com.example.fingerpaint.PaintView
+            android:id="@+id/paintView"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:scrollbars="none">
+            android:layout_height="0dp"
+            android:layout_weight="1" />
 
-            <LinearLayout
-                android:id="@+id/colorBar"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal"
-                android:gravity="center_vertical"
-                android:padding="2dp" />
-        </HorizontalScrollView>
-
-        <!-- Controls row: brush size + buttons -->
+        <!-- Bottom toolbar -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:gravity="center_vertical"
-            android:paddingStart="8dp"
-            android:paddingEnd="8dp"
-            android:paddingTop="4dp"
-            android:paddingBottom="4dp">
+            android:orientation="vertical"
+            android:background="#F5F5F5"
+            android:elevation="8dp"
+            android:padding="4dp">
 
-            <SeekBar
-                android:id="@+id/sizeBar"
-                android:layout_width="0dp"
+            <!-- Color palette (horizontally scrollable) -->
+            <HorizontalScrollView
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:min="2"
-                android:max="80" />
+                android:scrollbars="none">
 
-            <ImageButton
-                android:id="@+id/btnUndo"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:layout_marginStart="4dp"
-                android:src="@drawable/ic_undo"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/undo" />
+                <LinearLayout
+                    android:id="@+id/colorBar"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:padding="2dp" />
+            </HorizontalScrollView>
 
-            <ImageButton
-                android:id="@+id/btnRedo"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:layout_marginStart="4dp"
-                android:src="@drawable/ic_redo"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/redo" />
+            <!-- Controls row: brush size + buttons -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp">
 
-            <ImageButton
-                android:id="@+id/btnClear"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:layout_marginStart="4dp"
-                android:src="@drawable/ic_clear"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/clear" />
+                <SeekBar
+                    android:id="@+id/sizeBar"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:min="2"
+                    android:max="80" />
 
-            <ImageButton
-                android:id="@+id/btnSave"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:layout_marginStart="4dp"
-                android:src="@drawable/ic_save"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/save" />
+                <ImageButton
+                    android:id="@+id/btnUndo"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_marginStart="4dp"
+                    android:src="@drawable/ic_undo"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/undo" />
 
-            <ImageButton
-                android:id="@+id/btnLoad"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:layout_marginStart="4dp"
-                android:src="@drawable/ic_load"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/load" />
+                <ImageButton
+                    android:id="@+id/btnRedo"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_marginStart="4dp"
+                    android:src="@drawable/ic_redo"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/redo" />
+
+                <ImageButton
+                    android:id="@+id/btnClear"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_marginStart="4dp"
+                    android:src="@drawable/ic_clear"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/clear" />
+
+                <ImageButton
+                    android:id="@+id/btnSave"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_marginStart="4dp"
+                    android:src="@drawable/ic_save"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/save" />
+
+                <ImageButton
+                    android:id="@+id/btnLoad"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_marginStart="4dp"
+                    android:src="@drawable/ic_load"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/load" />
+
+                <ImageButton
+                    android:id="@+id/btnTree"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_marginStart="4dp"
+                    android:src="@drawable/ic_tree"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/tree" />
+            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 
-</LinearLayout>
+    <!-- Tree visualization overlay panel (slides up from bottom) -->
+    <com.example.fingerpaint.WorkTreePanel
+        android:id="@+id/treePanel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom" />
+
+</FrameLayout>

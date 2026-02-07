@@ -18,6 +18,7 @@ import java.io.IOException;
 public class MainActivity extends AppCompatActivity {
 
     private PaintView paintView;
+    private WorkTreePanel treePanel;
     private View selectedSwatch;
     private File paintingsDir;
 
@@ -62,6 +63,18 @@ public class MainActivity extends AppCompatActivity {
         findViewById(R.id.btnClear).setOnClickListener(v -> paintView.clear());
         findViewById(R.id.btnSave).setOnClickListener(v -> showSaveDialog());
         findViewById(R.id.btnLoad).setOnClickListener(v -> showLoadDialog());
+        findViewById(R.id.btnTree).setOnClickListener(v -> toggleTreePanel());
+
+        // Tree visualization panel
+        treePanel = findViewById(R.id.treePanel);
+        treePanel.getTreeView().setOnNodeClickListener(node -> {
+            paintView.navigateTo(node);
+        });
+        paintView.setOnTreeChangeListener(() -> {
+            if (treePanel.isExpanded()) {
+                treePanel.updateTree(paintView.getRoot(), paintView.getCurrentNode());
+            }
+        });
 
         // Build color swatches
         LinearLayout colorBar = findViewById(R.id.colorBar);
@@ -91,6 +104,13 @@ public class MainActivity extends AppCompatActivity {
         selectedSwatch = swatch;
         swatch.setForeground(getDrawable(R.drawable.swatch_selected));
         paintView.setCurrentColor(color);
+    }
+
+    private void toggleTreePanel() {
+        if (!treePanel.isExpanded()) {
+            treePanel.updateTree(paintView.getRoot(), paintView.getCurrentNode());
+        }
+        treePanel.toggle();
     }
 
     private void handleRedo() {
