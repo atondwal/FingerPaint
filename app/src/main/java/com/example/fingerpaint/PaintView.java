@@ -1,14 +1,15 @@
 package com.example.fingerpaint;
 
 import android.content.Context;
-import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.util.AttributeSet;
 import android.util.SparseArray;
 import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.View;
 
 import org.json.JSONArray;
@@ -31,82 +32,222 @@ public class PaintView extends View {
     // Active in-progress strokes, keyed by pointer ID
     private final SparseArray<Stroke> activeStrokes = new SparseArray<>();
 
-    // Cached rendering of committed strokes (root → currentNode path)
-    private Bitmap cacheBitmap;
-    private Canvas cacheCanvas;
-    private boolean cacheValid = false;
-
     private final Paint drawPaint = new Paint(Paint.DITHER_FLAG);
 
     private int currentColor = Color.BLACK;
     private float brushSize = 12f;
 
+    // --- Pan / Zoom state ---
+    // viewMatrix maps world coords → screen coords
+    private final Matrix viewMatrix = new Matrix();
+    private final Matrix inverseMatrix = new Matrix();
+    private float panX = 0f, panY = 0f;
+    private float zoom = 1f;
+    private static final float MIN_ZOOM = 0.05f;
+    private static final float MAX_ZOOM = 50f;
+
+    // Navigation gesture state
+    private final ScaleGestureDetector scaleDetector;
+    private boolean navigating = false; // true when 2+ fingers are down (pan/zoom mode)
+    private float lastTouchX, lastTouchY; // for panning (midpoint of two fingers)
+    private int lastPointerCount = 0;
+
     public PaintView(Context context, AttributeSet attrs) {
         super(context, attrs);
         setBackgroundColor(Color.WHITE);
+
+        scaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            @Override
+            public boolean onScale(ScaleGestureDetector detector) {
+                float factor = detector.getScaleFactor();
+                float newZoom = zoom * factor;
+                newZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, newZoom));
+                factor = newZoom / zoom;
+
+                // Zoom around the focal point (in screen coords)
+                float fx = detector.getFocusX();
+                float fy = detector.getFocusY();
+
+                // Adjust pan so the world point under the focal point stays put
+                panX = fx - factor * (fx - panX);
+                panY = fy - factor * (fy - panY);
+                zoom = newZoom;
+
+                updateMatrix();
+                invalidate();
+                return true;
+            }
+        });
+    }
+
+    private void updateMatrix() {
+        viewMatrix.reset();
+        viewMatrix.postScale(zoom, zoom);
+        viewMatrix.postTranslate(panX, panY);
+        viewMatrix.invert(inverseMatrix);
+    }
+
+    /** Convert screen (touch) coordinates to world coordinates. */
+    private float[] screenToWorld(float sx, float sy) {
+        float[] pt = {sx, sy};
+        inverseMatrix.mapPoints(pt);
+        return pt;
     }
 
     @Override
     protected void onSizeChanged(int w, int h, int oldW, int oldH) {
         super.onSizeChanged(w, h, oldW, oldH);
-        if (cacheBitmap == null || w != cacheBitmap.getWidth() || h != cacheBitmap.getHeight()) {
-            if (cacheBitmap != null) cacheBitmap.recycle();
-            cacheBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-            cacheCanvas = new Canvas(cacheBitmap);
-            cacheValid = false;
-        }
+        updateMatrix();
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
-        if (!cacheValid) {
-            rebuildCache();
-            cacheValid = true;
-        }
-        canvas.drawBitmap(cacheBitmap, 0, 0, drawPaint);
+        // Draw white background (screen space)
+        canvas.drawColor(Color.WHITE);
 
+        // Apply view transform for all strokes
+        canvas.save();
+        canvas.concat(viewMatrix);
+
+        // Replay committed strokes (root → currentNode)
+        for (Stroke s : getStrokePath()) {
+            if (s.isClear) {
+                // Clear fills the visible area in world space
+                // We need to cover everything, so use a huge rect
+                Paint clearPaint = new Paint();
+                clearPaint.setColor(Color.WHITE);
+                clearPaint.setStyle(Paint.Style.FILL);
+                float[] topLeft = screenToWorld(0, 0);
+                float[] bottomRight = screenToWorld(getWidth(), getHeight());
+                // Extend well beyond screen to cover everything
+                float margin = Math.max(bottomRight[0] - topLeft[0], bottomRight[1] - topLeft[1]) * 2;
+                canvas.drawRect(
+                    topLeft[0] - margin, topLeft[1] - margin,
+                    bottomRight[0] + margin, bottomRight[1] + margin,
+                    clearPaint);
+            } else {
+                drawStroke(canvas, s);
+            }
+        }
+
+        // Draw active (in-progress) strokes
         for (int i = 0; i < activeStrokes.size(); i++) {
             drawStroke(canvas, activeStrokes.valueAt(i));
         }
+
+        canvas.restore();
     }
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
-        int pointerIndex = event.getActionIndex();
-        int pointerId = event.getPointerId(pointerIndex);
+        int pointerCount = event.getPointerCount();
+
+        // Always feed the scale detector
+        scaleDetector.onTouchEvent(event);
 
         switch (action) {
-            case MotionEvent.ACTION_DOWN:
-            case MotionEvent.ACTION_POINTER_DOWN: {
-                Stroke stroke = new Stroke(currentColor, brushSize);
-                stroke.addPoint(event.getX(pointerIndex), event.getY(pointerIndex));
+            case MotionEvent.ACTION_DOWN: {
+                // First finger down — start drawing
+                navigating = false;
+                int pointerId = event.getPointerId(0);
+                float[] world = screenToWorld(event.getX(0), event.getY(0));
+                Stroke stroke = new Stroke(currentColor, brushSize / zoom);
+                stroke.addPoint(world[0], world[1]);
                 activeStrokes.put(pointerId, stroke);
+                lastPointerCount = 1;
                 break;
             }
 
-            case MotionEvent.ACTION_MOVE:
-                for (int i = 0; i < event.getPointerCount(); i++) {
-                    int id = event.getPointerId(i);
-                    Stroke stroke = activeStrokes.get(id);
-                    if (stroke != null) {
-                        stroke.addPoint(event.getX(i), event.getY(i));
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                if (!navigating && pointerCount >= 2) {
+                    // Second finger arrived — switch to navigation mode
+                    // Finish any in-progress strokes
+                    for (int i = 0; i < activeStrokes.size(); i++) {
+                        Stroke stroke = activeStrokes.valueAt(i);
+                        if (stroke.points.size() > 1) {
+                            commitStroke(stroke);
+                        }
+                    }
+                    activeStrokes.clear();
+                    navigating = true;
+                    // Record initial midpoint for panning
+                    lastTouchX = (event.getX(0) + event.getX(1)) / 2f;
+                    lastTouchY = (event.getY(0) + event.getY(1)) / 2f;
+                }
+                lastPointerCount = pointerCount;
+                break;
+            }
+
+            case MotionEvent.ACTION_MOVE: {
+                if (navigating && pointerCount >= 2) {
+                    // Pan: track midpoint delta
+                    float mx = (event.getX(0) + event.getX(1)) / 2f;
+                    float my = (event.getY(0) + event.getY(1)) / 2f;
+                    // Only apply pan if pointer count hasn't just changed (avoids jumps)
+                    if (lastPointerCount == pointerCount) {
+                        panX += mx - lastTouchX;
+                        panY += my - lastTouchY;
+                        updateMatrix();
+                    }
+                    lastTouchX = mx;
+                    lastTouchY = my;
+                    lastPointerCount = pointerCount;
+                } else if (!navigating) {
+                    // Drawing mode — add points in world coords
+                    for (int i = 0; i < pointerCount; i++) {
+                        int id = event.getPointerId(i);
+                        Stroke stroke = activeStrokes.get(id);
+                        if (stroke != null) {
+                            float[] world = screenToWorld(event.getX(i), event.getY(i));
+                            stroke.addPoint(world[0], world[1]);
+                        }
                     }
                 }
                 break;
+            }
 
-            case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP: {
-                Stroke stroke = activeStrokes.get(pointerId);
-                if (stroke != null) {
-                    commitStroke(stroke);
-                    activeStrokes.remove(pointerId);
+                lastPointerCount = pointerCount - 1;
+                if (navigating && lastPointerCount >= 2) {
+                    // Recalculate midpoint from remaining pointers
+                    int upIdx = event.getActionIndex();
+                    float mx = 0, my = 0;
+                    int count = 0;
+                    for (int i = 0; i < pointerCount; i++) {
+                        if (i != upIdx) {
+                            mx += event.getX(i);
+                            my += event.getY(i);
+                            count++;
+                        }
+                    }
+                    if (count > 0) {
+                        lastTouchX = mx / count;
+                        lastTouchY = my / count;
+                    }
                 }
+                break;
+            }
+
+            case MotionEvent.ACTION_UP: {
+                if (!navigating) {
+                    int pointerId = event.getPointerId(event.getActionIndex());
+                    Stroke stroke = activeStrokes.get(pointerId);
+                    if (stroke != null) {
+                        commitStroke(stroke);
+                        activeStrokes.remove(pointerId);
+                    }
+                }
+                navigating = false;
+                activeStrokes.clear();
+                lastPointerCount = 0;
                 break;
             }
 
             case MotionEvent.ACTION_CANCEL:
                 activeStrokes.clear();
+                navigating = false;
+                lastPointerCount = 0;
                 break;
         }
 
@@ -119,8 +260,6 @@ public class PaintView extends View {
         currentNode.children.add(child);
         currentNode.lastChildIndex = currentNode.children.size() - 1;
         currentNode = child;
-        // Fast path: draw just this stroke onto cache
-        drawStroke(cacheCanvas, stroke);
     }
 
     // --- Undo / Redo / Clear ---
@@ -132,7 +271,6 @@ public class PaintView extends View {
     public void undo() {
         if (canUndo()) {
             currentNode = currentNode.parent;
-            cacheValid = false;
             invalidate();
         }
     }
@@ -163,7 +301,6 @@ public class PaintView extends View {
         if (branchIndex >= 0 && branchIndex < currentNode.children.size()) {
             currentNode.lastChildIndex = branchIndex;
             currentNode = currentNode.children.get(branchIndex);
-            cacheValid = false;
             invalidate();
         }
     }
@@ -184,7 +321,6 @@ public class PaintView extends View {
         currentNode.lastChildIndex = currentNode.children.size() - 1;
         currentNode = child;
         activeStrokes.clear();
-        cacheValid = false;
         invalidate();
     }
 
@@ -199,17 +335,6 @@ public class PaintView extends View {
             node = node.parent;
         }
         return path;
-    }
-
-    private void rebuildCache() {
-        cacheCanvas.drawColor(Color.WHITE);
-        for (Stroke s : getStrokePath()) {
-            if (s.isClear) {
-                cacheCanvas.drawColor(Color.WHITE);
-            } else {
-                drawStroke(cacheCanvas, s);
-            }
-        }
     }
 
     private void drawStroke(Canvas canvas, Stroke stroke) {
@@ -251,7 +376,6 @@ public class PaintView extends View {
     }
 
     private static String colorName(int color) {
-        // Simple recognizable labels
         int r = Color.red(color), g = Color.green(color), b = Color.blue(color);
         if (r > 200 && g < 80 && b < 80) return "red";
         if (r > 200 && g > 100 && g < 180 && b < 80) return "orange";
@@ -274,6 +398,12 @@ public class PaintView extends View {
             JSONObject obj = new JSONObject();
             obj.put("tree", nodeToJson(root));
             obj.put("path", currentPathIndices());
+            // Save view state
+            JSONObject view = new JSONObject();
+            view.put("panX", (double) panX);
+            view.put("panY", (double) panY);
+            view.put("zoom", (double) zoom);
+            obj.put("view", view);
             try (FileWriter writer = new FileWriter(file)) {
                 writer.write(obj.toString());
             }
@@ -303,8 +433,19 @@ public class PaintView extends View {
                     currentNode = currentNode.children.get(idx);
                 }
             }
+            // Restore view state
+            if (obj.has("view")) {
+                JSONObject view = obj.getJSONObject("view");
+                panX = (float) view.getDouble("panX");
+                panY = (float) view.getDouble("panY");
+                zoom = (float) view.getDouble("zoom");
+            } else {
+                panX = 0f;
+                panY = 0f;
+                zoom = 1f;
+            }
+            updateMatrix();
             activeStrokes.clear();
-            cacheValid = false;
             invalidate();
         } catch (JSONException e) {
             throw new IOException("Failed to parse painting", e);
