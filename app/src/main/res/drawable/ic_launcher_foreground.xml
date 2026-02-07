@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Paint brush icon -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M42,38 C42,38 50,30 58,34 C62,36 60,42 56,44 C52,46 48,44 48,48 C48,52 52,56 48,62 C46,66 40,66 40,60 C40,54 44,52 42,46 C40,42 42,38 42,38Z" />
+</vector>

@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Finger Paint</string>
+    <string name="undo">Undo</string>
+    <string name="redo">Redo</string>
+    <string name="clear">Clear</string>
+    <string name="save">Save</string>
+    <string name="load">Load</string>
+</resources>
