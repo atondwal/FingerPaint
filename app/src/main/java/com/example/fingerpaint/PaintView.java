@@ -43,8 +43,6 @@ public class PaintView extends View {
     private final Matrix inverseMatrix = new Matrix();
     private float panX = 0f, panY = 0f;
     private float zoom = 1f;
-    private static final float MIN_ZOOM = 0.05f;
-    private static final float MAX_ZOOM = 50f;
 
     // Navigation gesture state
     private final ScaleGestureDetector scaleDetector;
@@ -61,8 +59,6 @@ public class PaintView extends View {
             public boolean onScale(ScaleGestureDetector detector) {
                 float factor = detector.getScaleFactor();
                 float newZoom = zoom * factor;
-                newZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, newZoom));
-                factor = newZoom / zoom;
 
                 // Zoom around the focal point (in screen coords)
                 float fx = detector.getFocusX();
@@ -88,10 +84,10 @@ public class PaintView extends View {
     }
 
     /** Convert screen (touch) coordinates to world coordinates. */
-    private float[] screenToWorld(float sx, float sy) {
+    private double[] screenToWorld(float sx, float sy) {
         float[] pt = {sx, sy};
         inverseMatrix.mapPoints(pt);
-        return pt;
+        return new double[]{pt[0], pt[1]};
     }
 
     @Override
@@ -117,13 +113,13 @@ public class PaintView extends View {
                 Paint clearPaint = new Paint();
                 clearPaint.setColor(Color.WHITE);
                 clearPaint.setStyle(Paint.Style.FILL);
-                float[] topLeft = screenToWorld(0, 0);
-                float[] bottomRight = screenToWorld(getWidth(), getHeight());
+                double[] topLeft = screenToWorld(0, 0);
+                double[] bottomRight = screenToWorld(getWidth(), getHeight());
                 // Extend well beyond screen to cover everything
-                float margin = Math.max(bottomRight[0] - topLeft[0], bottomRight[1] - topLeft[1]) * 2;
+                double margin = Math.max(bottomRight[0] - topLeft[0], bottomRight[1] - topLeft[1]) * 2;
                 canvas.drawRect(
-                    topLeft[0] - margin, topLeft[1] - margin,
-                    bottomRight[0] + margin, bottomRight[1] + margin,
+                    (float) (topLeft[0] - margin), (float) (topLeft[1] - margin),
+                    (float) (bottomRight[0] + margin), (float) (bottomRight[1] + margin),
                     clearPaint);
             } else {
                 drawStroke(canvas, s);
@@ -151,7 +147,7 @@ public class PaintView extends View {
                 // First finger down — start drawing
                 navigating = false;
                 int pointerId = event.getPointerId(0);
-                float[] world = screenToWorld(event.getX(0), event.getY(0));
+                double[] world = screenToWorld(event.getX(0), event.getY(0));
                 Stroke stroke = new Stroke(currentColor, brushSize / zoom);
                 stroke.addPoint(world[0], world[1]);
                 activeStrokes.put(pointerId, stroke);
@@ -199,7 +195,7 @@ public class PaintView extends View {
                         int id = event.getPointerId(i);
                         Stroke stroke = activeStrokes.get(id);
                         if (stroke != null) {
-                            float[] world = screenToWorld(event.getX(i), event.getY(i));
+                            double[] world = screenToWorld(event.getX(i), event.getY(i));
                             stroke.addPoint(world[0], world[1]);
                         }
                     }
@@ -352,6 +348,9 @@ public class PaintView extends View {
         paint.setStrokeJoin(Paint.Join.ROUND);
         paint.setStrokeCap(Paint.Cap.ROUND);
 
+        canvas.save();
+        canvas.translate((float) stroke.originX, (float) stroke.originY);
+
         Path path = new Path();
         float[] first = stroke.points.get(0);
         path.moveTo(first[0], first[1]);
@@ -366,6 +365,7 @@ public class PaintView extends View {
         }
 
         canvas.drawPath(path, paint);
+        canvas.restore();
     }
 
     // --- Helpers ---
@@ -569,8 +569,9 @@ public class PaintView extends View {
     static class Stroke {
         final int color;
         final float brushSize;
-        final List<float[]> points;
+        final List<float[]> points; // relative to origin
         final boolean isClear;
+        double originX, originY; // world-space origin
 
         Stroke(int color, float brushSize) {
             this.color = color;
@@ -579,19 +580,28 @@ public class PaintView extends View {
             this.isClear = false;
         }
 
-        private Stroke(int color, float brushSize, List<float[]> points, boolean isClear) {
+        private Stroke(int color, float brushSize, List<float[]> points, boolean isClear,
+                        double originX, double originY) {
             this.color = color;
             this.brushSize = brushSize;
             this.points = points;
             this.isClear = isClear;
+            this.originX = originX;
+            this.originY = originY;
         }
 
         static Stroke clearMarker() {
-            return new Stroke(0, 0, new ArrayList<>(), true);
+            return new Stroke(0, 0, new ArrayList<>(), true, 0, 0);
         }
 
-        void addPoint(float x, float y) {
-            points.add(new float[]{x, y});
+        void addPoint(double x, double y) {
+            if (points.isEmpty()) {
+                originX = x;
+                originY = y;
+                points.add(new float[]{0f, 0f});
+            } else {
+                points.add(new float[]{(float) (x - originX), (float) (y - originY)});
+            }
         }
 
         JSONObject toJson() throws JSONException {
@@ -600,6 +610,8 @@ public class PaintView extends View {
             if (!isClear) {
                 obj.put("color", color);
                 obj.put("size", (double) brushSize);
+                obj.put("originX", originX);
+                obj.put("originY", originY);
                 JSONArray pts = new JSONArray();
                 for (float[] p : points) {
                     pts.put((double) p[0]);
@@ -617,14 +629,32 @@ public class PaintView extends View {
             int color = obj.getInt("color");
             float size = (float) obj.getDouble("size");
             JSONArray pts = obj.getJSONArray("points");
-            List<float[]> points = new ArrayList<>(pts.length() / 2);
-            for (int i = 0; i < pts.length(); i += 2) {
-                points.add(new float[]{
-                    (float) pts.getDouble(i),
-                    (float) pts.getDouble(i + 1)
-                });
+
+            if (obj.has("originX")) {
+                // New format: origin + relative points
+                double ox = obj.getDouble("originX");
+                double oy = obj.getDouble("originY");
+                List<float[]> points = new ArrayList<>(pts.length() / 2);
+                for (int i = 0; i < pts.length(); i += 2) {
+                    points.add(new float[]{
+                        (float) pts.getDouble(i),
+                        (float) pts.getDouble(i + 1)
+                    });
+                }
+                return new Stroke(color, size, points, false, ox, oy);
+            } else {
+                // Old format: absolute points — convert to relative
+                double ox = pts.getDouble(0);
+                double oy = pts.getDouble(1);
+                List<float[]> points = new ArrayList<>(pts.length() / 2);
+                for (int i = 0; i < pts.length(); i += 2) {
+                    points.add(new float[]{
+                        (float) (pts.getDouble(i) - ox),
+                        (float) (pts.getDouble(i + 1) - oy)
+                    });
+                }
+                return new Stroke(color, size, points, false, ox, oy);
             }
-            return new Stroke(color, size, points, false);
         }
     }
 }
