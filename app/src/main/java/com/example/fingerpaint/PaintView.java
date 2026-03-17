@@ -50,6 +50,13 @@ public class PaintView extends View {
     private float lastTouchX, lastTouchY; // for panning (midpoint of two fingers)
     private int lastPointerCount = 0;
 
+    // S-Pen / stylus state
+    private boolean stylusActive = false; // true when a stylus/eraser pointer is present
+
+    // Hover cursor preview state
+    private float hoverX, hoverY;
+    private boolean isHovering = false;
+
     public PaintView(Context context, AttributeSet attrs) {
         super(context, attrs);
         setBackgroundColor(Color.WHITE);
@@ -132,6 +139,40 @@ public class PaintView extends View {
         }
 
         canvas.restore();
+
+        // Draw hover cursor preview (in screen space)
+        if (isHovering) {
+            Paint hoverPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            hoverPaint.setColor(currentColor);
+            hoverPaint.setAlpha(80);
+            hoverPaint.setStyle(Paint.Style.STROKE);
+            hoverPaint.setStrokeWidth(2f);
+            canvas.drawCircle(hoverX, hoverY, brushSize / 2f, hoverPaint);
+            // Fill with very light alpha
+            hoverPaint.setStyle(Paint.Style.FILL);
+            hoverPaint.setAlpha(30);
+            canvas.drawCircle(hoverX, hoverY, brushSize / 2f, hoverPaint);
+        }
+    }
+
+    /** Check if a pointer is a stylus or eraser tool. */
+    private static boolean isStylusTool(MotionEvent event, int pointerIndex) {
+        int toolType = event.getToolType(pointerIndex);
+        return toolType == MotionEvent.TOOL_TYPE_STYLUS
+            || toolType == MotionEvent.TOOL_TYPE_ERASER;
+    }
+
+    /** Determine the stroke color for a pointer, accounting for eraser tip and S-Pen button. */
+    private int resolveStrokeColor(MotionEvent event, int pointerIndex) {
+        int toolType = event.getToolType(pointerIndex);
+        if (toolType == MotionEvent.TOOL_TYPE_ERASER) {
+            return Color.WHITE;
+        }
+        if (toolType == MotionEvent.TOOL_TYPE_STYLUS
+                && (event.getButtonState() & MotionEvent.BUTTON_STYLUS_PRIMARY) != 0) {
+            return Color.WHITE;
+        }
+        return currentColor;
     }
 
     @Override
@@ -139,37 +180,74 @@ public class PaintView extends View {
         int action = event.getActionMasked();
         int pointerCount = event.getPointerCount();
 
+        // Detect whether any pointer is a stylus/eraser
+        boolean hasStylusPointer = false;
+        for (int i = 0; i < pointerCount; i++) {
+            if (isStylusTool(event, i)) {
+                hasStylusPointer = true;
+                break;
+            }
+        }
+        stylusActive = hasStylusPointer;
+
         // Always feed the scale detector
         scaleDetector.onTouchEvent(event);
 
         switch (action) {
             case MotionEvent.ACTION_DOWN: {
-                // First finger down — start drawing
                 navigating = false;
-                int pointerId = event.getPointerId(0);
-                double[] world = screenToWorld(event.getX(0), event.getY(0));
-                Stroke stroke = new Stroke(currentColor, brushSize / zoom);
-                stroke.addPoint(world[0], world[1]);
-                activeStrokes.put(pointerId, stroke);
+                int pointerIndex = 0;
+                int pointerId = event.getPointerId(pointerIndex);
+                boolean isStylus = isStylusTool(event, pointerIndex);
+
+                if (stylusActive && !isStylus) {
+                    // Finger down while stylus is active — ignore for drawing
+                    // (will be used for navigation if a second finger arrives)
+                } else {
+                    // Start a new stroke
+                    double[] world = screenToWorld(event.getX(pointerIndex), event.getY(pointerIndex));
+                    int color = resolveStrokeColor(event, pointerIndex);
+                    Stroke stroke = new Stroke(color, brushSize / zoom);
+                    float pressure = event.getPressure(pointerIndex);
+                    stroke.addPoint(world[0], world[1], pressure);
+                    activeStrokes.put(pointerId, stroke);
+                }
                 lastPointerCount = 1;
                 break;
             }
 
             case MotionEvent.ACTION_POINTER_DOWN: {
-                if (!navigating && pointerCount >= 2) {
-                    // Second finger arrived — switch to navigation mode
-                    // Finish any in-progress strokes
-                    for (int i = 0; i < activeStrokes.size(); i++) {
-                        Stroke stroke = activeStrokes.valueAt(i);
-                        if (stroke.points.size() > 1) {
-                            commitStroke(stroke);
-                        }
-                    }
+                int actionIndex = event.getActionIndex();
+                boolean isStylus = isStylusTool(event, actionIndex);
+
+                if (stylusActive && isStylus) {
+                    // Additional stylus pointer — start a stroke for it
+                    int pointerId = event.getPointerId(actionIndex);
+                    double[] world = screenToWorld(event.getX(actionIndex), event.getY(actionIndex));
+                    int color = resolveStrokeColor(event, actionIndex);
+                    Stroke stroke = new Stroke(color, brushSize / zoom);
+                    float pressure = event.getPressure(actionIndex);
+                    stroke.addPoint(world[0], world[1], pressure);
+                    activeStrokes.put(pointerId, stroke);
+                } else if (!stylusActive && !navigating && pointerCount >= 2) {
+                    // Finger-only mode: second finger → navigation
                     activeStrokes.clear();
                     navigating = true;
-                    // Record initial midpoint for panning
                     lastTouchX = (event.getX(0) + event.getX(1)) / 2f;
                     lastTouchY = (event.getY(0) + event.getY(1)) / 2f;
+                } else if (stylusActive && !isStylus) {
+                    // Finger arriving while stylus draws — check if we should navigate
+                    // Count finger pointers (non-stylus)
+                    int fingerCount = 0;
+                    for (int i = 0; i < pointerCount; i++) {
+                        if (!isStylusTool(event, i)) fingerCount++;
+                    }
+                    if (fingerCount >= 2 && activeStrokes.size() == 0) {
+                        navigating = true;
+                        lastTouchX = (event.getX(0) + event.getX(1)) / 2f;
+                        lastTouchY = (event.getY(0) + event.getY(1)) / 2f;
+                    }
+                    // Otherwise, just ignore the finger
                 }
                 lastPointerCount = pointerCount;
                 break;
@@ -180,7 +258,6 @@ public class PaintView extends View {
                     // Pan: track midpoint delta
                     float mx = (event.getX(0) + event.getX(1)) / 2f;
                     float my = (event.getY(0) + event.getY(1)) / 2f;
-                    // Only apply pan if pointer count hasn't just changed (avoids jumps)
                     if (lastPointerCount == pointerCount) {
                         panX += mx - lastTouchX;
                         panY += my - lastTouchY;
@@ -190,13 +267,14 @@ public class PaintView extends View {
                     lastTouchY = my;
                     lastPointerCount = pointerCount;
                 } else if (!navigating) {
-                    // Drawing mode — add points in world coords
+                    // Drawing mode — add points for active stroke pointers
                     for (int i = 0; i < pointerCount; i++) {
                         int id = event.getPointerId(i);
                         Stroke stroke = activeStrokes.get(id);
                         if (stroke != null) {
                             double[] world = screenToWorld(event.getX(i), event.getY(i));
-                            stroke.addPoint(world[0], world[1]);
+                            float pressure = event.getPressure(i);
+                            stroke.addPoint(world[0], world[1], pressure);
                         }
                     }
                 }
@@ -205,9 +283,18 @@ public class PaintView extends View {
 
             case MotionEvent.ACTION_POINTER_UP: {
                 lastPointerCount = pointerCount - 1;
+                int actionIndex = event.getActionIndex();
+                int pointerId = event.getPointerId(actionIndex);
+
+                // If this pointer had an active stroke, commit it
+                Stroke stroke = activeStrokes.get(pointerId);
+                if (stroke != null) {
+                    commitStroke(stroke);
+                    activeStrokes.remove(pointerId);
+                }
+
                 if (navigating && lastPointerCount >= 2) {
-                    // Recalculate midpoint from remaining pointers
-                    int upIdx = event.getActionIndex();
+                    int upIdx = actionIndex;
                     float mx = 0, my = 0;
                     int count = 0;
                     for (int i = 0; i < pointerCount; i++) {
@@ -235,6 +322,7 @@ public class PaintView extends View {
                     }
                 }
                 navigating = false;
+                stylusActive = false;
                 activeStrokes.clear();
                 lastPointerCount = 0;
                 break;
@@ -243,12 +331,34 @@ public class PaintView extends View {
             case MotionEvent.ACTION_CANCEL:
                 activeStrokes.clear();
                 navigating = false;
+                stylusActive = false;
                 lastPointerCount = 0;
                 break;
         }
 
         invalidate();
         return true;
+    }
+
+    @Override
+    public boolean onHoverEvent(MotionEvent event) {
+        if (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS
+                || event.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_HOVER_ENTER:
+                case MotionEvent.ACTION_HOVER_MOVE:
+                    hoverX = event.getX(0);
+                    hoverY = event.getY(0);
+                    isHovering = true;
+                    invalidate();
+                    return true;
+                case MotionEvent.ACTION_HOVER_EXIT:
+                    isHovering = false;
+                    invalidate();
+                    return true;
+            }
+        }
+        return super.onHoverEvent(event);
     }
 
     private void commitStroke(Stroke stroke) {
@@ -337,13 +447,18 @@ public class PaintView extends View {
         return path;
     }
 
+    /** Map raw pressure to a usable width multiplier: floor of 0.3, sqrt curve. */
+    private static float pressureCurve(float raw) {
+        float clamped = Math.max(0f, Math.min(1f, raw));
+        return 0.3f + 0.7f * (float) Math.sqrt(clamped);
+    }
+
     private void drawStroke(Canvas canvas, Stroke stroke) {
         if (stroke.isClear || stroke.points.size() < 1) return;
 
         Paint paint = new Paint();
         paint.setAntiAlias(true);
         paint.setColor(stroke.color);
-        paint.setStrokeWidth(stroke.brushSize);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeJoin(Paint.Join.ROUND);
         paint.setStrokeCap(Paint.Cap.ROUND);
@@ -351,20 +466,43 @@ public class PaintView extends View {
         canvas.save();
         canvas.translate((float) stroke.originX, (float) stroke.originY);
 
-        Path path = new Path();
-        float[] first = stroke.points.get(0);
-        path.moveTo(first[0], first[1]);
+        boolean hasPressureVariation = stroke.pressures.size() >= stroke.points.size();
 
-        if (stroke.points.size() == 1) {
-            path.lineTo(first[0] + 0.1f, first[1]);
-        } else {
-            for (int i = 1; i < stroke.points.size(); i++) {
-                float[] p = stroke.points.get(i);
-                path.lineTo(p[0], p[1]);
+        if (hasPressureVariation) {
+            // Draw variable-width segments based on pressure
+            float[] first = stroke.points.get(0);
+            if (stroke.points.size() == 1) {
+                float width = stroke.brushSize * pressureCurve(stroke.pressures.get(0));
+                paint.setStyle(Paint.Style.FILL);
+                canvas.drawCircle(first[0], first[1], width / 2f, paint);
+            } else {
+                for (int i = 1; i < stroke.points.size(); i++) {
+                    float[] prev = stroke.points.get(i - 1);
+                    float[] curr = stroke.points.get(i);
+                    float p1 = pressureCurve(stroke.pressures.get(i - 1));
+                    float p2 = pressureCurve(stroke.pressures.get(i));
+                    paint.setStrokeWidth(stroke.brushSize * (p1 + p2) / 2f);
+                    canvas.drawLine(prev[0], prev[1], curr[0], curr[1], paint);
+                }
             }
+        } else {
+            // No pressure data — draw uniform-width path (original behavior)
+            paint.setStrokeWidth(stroke.brushSize);
+            Path path = new Path();
+            float[] first = stroke.points.get(0);
+            path.moveTo(first[0], first[1]);
+
+            if (stroke.points.size() == 1) {
+                path.lineTo(first[0] + 0.1f, first[1]);
+            } else {
+                for (int i = 1; i < stroke.points.size(); i++) {
+                    float[] p = stroke.points.get(i);
+                    path.lineTo(p[0], p[1]);
+                }
+            }
+            canvas.drawPath(path, paint);
         }
 
-        canvas.drawPath(path, paint);
         canvas.restore();
     }
 
@@ -570,6 +708,7 @@ public class PaintView extends View {
         final int color;
         final float brushSize;
         final List<float[]> points; // relative to origin
+        final List<Float> pressures; // per-point pressure (0.0–1.0)
         final boolean isClear;
         double originX, originY; // world-space origin
 
@@ -577,24 +716,26 @@ public class PaintView extends View {
             this.color = color;
             this.brushSize = brushSize;
             this.points = new ArrayList<>();
+            this.pressures = new ArrayList<>();
             this.isClear = false;
         }
 
-        private Stroke(int color, float brushSize, List<float[]> points, boolean isClear,
-                        double originX, double originY) {
+        private Stroke(int color, float brushSize, List<float[]> points, List<Float> pressures,
+                        boolean isClear, double originX, double originY) {
             this.color = color;
             this.brushSize = brushSize;
             this.points = points;
+            this.pressures = pressures;
             this.isClear = isClear;
             this.originX = originX;
             this.originY = originY;
         }
 
         static Stroke clearMarker() {
-            return new Stroke(0, 0, new ArrayList<>(), true, 0, 0);
+            return new Stroke(0, 0, new ArrayList<>(), new ArrayList<>(), true, 0, 0);
         }
 
-        void addPoint(double x, double y) {
+        void addPoint(double x, double y, float pressure) {
             if (points.isEmpty()) {
                 originX = x;
                 originY = y;
@@ -602,6 +743,7 @@ public class PaintView extends View {
             } else {
                 points.add(new float[]{(float) (x - originX), (float) (y - originY)});
             }
+            pressures.add(pressure);
         }
 
         JSONObject toJson() throws JSONException {
@@ -618,6 +760,21 @@ public class PaintView extends View {
                     pts.put((double) p[1]);
                 }
                 obj.put("points", pts);
+                // Serialize pressure data (only if not all 1.0)
+                boolean hasPressureVariation = false;
+                for (Float pr : pressures) {
+                    if (Math.abs(pr - 1.0f) > 0.01f) {
+                        hasPressureVariation = true;
+                        break;
+                    }
+                }
+                if (hasPressureVariation) {
+                    JSONArray prs = new JSONArray();
+                    for (Float pr : pressures) {
+                        prs.put((double) pr);
+                    }
+                    obj.put("pressures", prs);
+                }
             }
             return obj;
         }
@@ -630,31 +787,47 @@ public class PaintView extends View {
             float size = (float) obj.getDouble("size");
             JSONArray pts = obj.getJSONArray("points");
 
+            List<float[]> points;
+            double ox, oy;
+
             if (obj.has("originX")) {
                 // New format: origin + relative points
-                double ox = obj.getDouble("originX");
-                double oy = obj.getDouble("originY");
-                List<float[]> points = new ArrayList<>(pts.length() / 2);
+                ox = obj.getDouble("originX");
+                oy = obj.getDouble("originY");
+                points = new ArrayList<>(pts.length() / 2);
                 for (int i = 0; i < pts.length(); i += 2) {
                     points.add(new float[]{
                         (float) pts.getDouble(i),
                         (float) pts.getDouble(i + 1)
                     });
                 }
-                return new Stroke(color, size, points, false, ox, oy);
             } else {
                 // Old format: absolute points — convert to relative
-                double ox = pts.getDouble(0);
-                double oy = pts.getDouble(1);
-                List<float[]> points = new ArrayList<>(pts.length() / 2);
+                ox = pts.getDouble(0);
+                oy = pts.getDouble(1);
+                points = new ArrayList<>(pts.length() / 2);
                 for (int i = 0; i < pts.length(); i += 2) {
                     points.add(new float[]{
                         (float) (pts.getDouble(i) - ox),
                         (float) (pts.getDouble(i + 1) - oy)
                     });
                 }
-                return new Stroke(color, size, points, false, ox, oy);
             }
+
+            // Deserialize pressure data (backward-compatible: default to 1.0)
+            List<Float> pressures = new ArrayList<>(points.size());
+            JSONArray prs = obj.optJSONArray("pressures");
+            if (prs != null) {
+                for (int i = 0; i < prs.length(); i++) {
+                    pressures.add((float) prs.getDouble(i));
+                }
+            }
+            // Pad with 1.0 if pressures are missing or short
+            while (pressures.size() < points.size()) {
+                pressures.add(1.0f);
+            }
+
+            return new Stroke(color, size, points, pressures, false, ox, oy);
         }
     }
 }
